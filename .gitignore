@@ -10,4 +10,4 @@ data/
 temp/
 *.log
 *.zip
-!.vscode\launch.json
+!.vscode/launch.json
