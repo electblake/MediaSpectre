@@ -1,17 +1,17 @@
-"""Main MediaSpectre window and its three-panel layout."""
+"""Main MediaSpectre window and its media-first desktop layout."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QThread, Signal, Slot
-from PySide6.QtGui import QCloseEvent, QIcon, QImage, QPixmap
+from PySide6.QtCore import QLocale, QSize, Qt, QThread, Signal, Slot
+from PySide6.QtGui import QAction, QCloseEvent, QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
-    QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -19,8 +19,10 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSplitter,
+    QStackedWidget,
     QStyle,
     QTableWidget,
     QTableWidgetItem,
@@ -28,10 +30,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mediaspectre.metadata import MetadataSnapshot, flatten_metadata, parse_metadata_value
+from mediaspectre.metadata import (
+    MetadataSnapshot,
+    flatten_metadata,
+    parse_metadata_value,
+)
 from mediaspectre.models import MediaItem
 from mediaspectre.workers import FolderScanWorker, MetadataWorker, ThumbnailWorker
-
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
 EDITABLE_KEY_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -46,78 +51,122 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("MediaSpectre")
+        self.setMinimumSize(720, 480)
+        self.resize(1200, 760)
 
         self._scan_generation = 0
         self._metadata_generation = 0
         self._save_generation = 0
+        self._media_count = 0
         self._current_path: Path | None = None
         self._snapshot: MetadataSnapshot | None = None
         self._items_by_path: dict[str, QListWidgetItem] = {}
 
         self._build_ui()
+        self._build_actions()
         self._build_workers()
 
     def _build_ui(self) -> None:
         central = QWidget(self)
         root = QVBoxLayout(central)
 
+        folder_row = QHBoxLayout()
+        folder_label = QLabel("&Folder:")
+        self.path_edit = QLineEdit()
+        self.path_edit.setAccessibleName("Folder")
+        self.path_edit.setPlaceholderText("Choose a folder or enter a path")
+        self.path_edit.setClearButtonEnabled(True)
+        self.path_edit.returnPressed.connect(self.scan_folder)
+        folder_label.setBuddy(self.path_edit)
+
+        self.browse_button = QPushButton("&Browse…")
+        self.browse_button.setToolTip("Choose a media folder (Ctrl+O)")
+        self.browse_button.clicked.connect(self.choose_folder)
+
+        folder_row.addWidget(folder_label)
+        folder_row.addWidget(self.path_edit, 1)
+        folder_row.addWidget(self.browse_button)
+        root.addLayout(folder_row)
+
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.splitter.addWidget(self._create_source_panel())
+        self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self._create_grid_panel())
         self.splitter.addWidget(self._create_properties_panel())
-        root.addWidget(self.splitter)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.splitter.setSizes([760, 420])
+        root.addWidget(self.splitter, 1)
 
         self.setCentralWidget(central)
+
+        self.scan_progress = QProgressBar()
+        self.scan_progress.setAccessibleName("Folder scan progress")
+        self.scan_progress.setFixedWidth(140)
+        self.scan_progress.setTextVisible(False)
+        self.scan_progress.hide()
+        self.statusBar().addPermanentWidget(self.scan_progress)
         self.statusBar().showMessage("Choose a folder to begin")
 
-    def _create_source_panel(self) -> QWidget:
-        panel = QGroupBox("Source")
-        layout = QVBoxLayout(panel)
-
-        path_row = QHBoxLayout()
-        self.path_edit = QLineEdit()
-        self.path_edit.returnPressed.connect(self.scan_folder)
-        browse = QPushButton("Browse…")
-        browse.clicked.connect(self.choose_folder)
-        path_row.addWidget(self.path_edit, 1)
-        path_row.addWidget(browse)
-        layout.addLayout(path_row)
-
-        scan_button = QPushButton("Scan folder")
-        scan_button.clicked.connect(self.scan_folder)
-        layout.addWidget(scan_button)
-        layout.addStretch(1)
-        return panel
-
     def _create_grid_panel(self) -> QWidget:
-        panel = QGroupBox("Media")
+        panel = QWidget()
         layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 6, 0)
+
+        layout.addWidget(QLabel("Media"))
+
+        self.media_stack = QStackedWidget()
+        self.empty_label = QLabel("Choose a folder to browse media.")
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_label.setWordWrap(True)
+        self.media_stack.addWidget(self.empty_label)
 
         self.grid = QListWidget()
+        self.grid.setAccessibleName("Media")
         self.grid.setViewMode(QListWidget.ViewMode.IconMode)
         self.grid.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.grid.setMovement(QListWidget.Movement.Static)
+        self.grid.setIconSize(QSize(128, 96))
+        self.grid.setGridSize(QSize(164, 132))
+        self.grid.setWordWrap(True)
         self.grid.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.grid.currentItemChanged.connect(self._media_selected)
+        self.media_stack.addWidget(self.grid)
 
-        layout.addWidget(self.grid)
+        layout.addWidget(self.media_stack, 1)
         return panel
 
     def _create_properties_panel(self) -> QWidget:
-        panel = QGroupBox("Properties")
+        panel = QWidget()
         layout = QVBoxLayout(panel)
+        layout.setContentsMargins(6, 0, 0, 0)
 
-        self.property_name = QLabel("Nothing selected")
+        layout.addWidget(QLabel("Properties"))
+
+        self.property_name = QLabel("No media selected")
+        self.property_name.setWordWrap(True)
         layout.addWidget(self.property_name)
 
         self.properties = QTableWidget(0, 2)
+        self.properties.setAccessibleName("Metadata properties")
         self.properties.setHorizontalHeaderLabels(["Property", "Value"])
-        layout.addWidget(self.properties)
+        self.properties.horizontalHeader().setStretchLastSection(True)
+        self.properties.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.properties.horizontalHeader().resizeSection(0, 180)
+        self.properties.verticalHeader().hide()
+        self.properties.setAlternatingRowColors(True)
+        self.properties.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.properties.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.properties.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked
+            | QAbstractItemView.EditTrigger.EditKeyPressed
+        )
+        self.properties.currentCellChanged.connect(self._update_remove_button)
+        layout.addWidget(self.properties, 1)
 
         edit_row = QHBoxLayout()
         self.add_field_button = QPushButton("Add field")
         self.add_field_button.clicked.connect(self._add_metadata_field)
-        self.remove_field_button = QPushButton("Remove")
+        self.remove_field_button = QPushButton("Remove field")
         self.remove_field_button.clicked.connect(self._remove_metadata_field)
         edit_row.addWidget(self.add_field_button)
         edit_row.addWidget(self.remove_field_button)
@@ -127,6 +176,13 @@ class MainWindow(QMainWindow):
         self.save_button.clicked.connect(self._save_metadata)
         layout.addWidget(self.save_button)
         self._set_metadata_controls_enabled(False)
+
+        self.setTabOrder(self.path_edit, self.browse_button)
+        self.setTabOrder(self.browse_button, self.grid)
+        self.setTabOrder(self.grid, self.properties)
+        self.setTabOrder(self.properties, self.add_field_button)
+        self.setTabOrder(self.add_field_button, self.remove_field_button)
+        self.setTabOrder(self.remove_field_button, self.save_button)
         return panel
 
     def _build_workers(self) -> None:
@@ -154,6 +210,17 @@ class MainWindow(QMainWindow):
         self._metadata_worker.saved.connect(self._metadata_saved)
         self._metadata_thread.start()
 
+    def _build_actions(self) -> None:
+        open_action = QAction("Open folder…", self)
+        open_action.setShortcut("Ctrl+O")
+        open_action.triggered.connect(self.choose_folder)
+        self.addAction(open_action)
+
+        refresh_action = QAction("Refresh", self)
+        refresh_action.setShortcut("F5")
+        refresh_action.triggered.connect(self.scan_folder)
+        self.addAction(refresh_action)
+
     @Slot()
     def choose_folder(self) -> None:
         initial = self.path_edit.text().strip() or str(Path.home())
@@ -175,13 +242,18 @@ class MainWindow(QMainWindow):
         self._scan_worker.set_generation(self._scan_generation)
         self._thumbnail_worker.set_generation(self._scan_generation)
         self._metadata_worker.set_load_generation(self._metadata_generation)
+        self._media_count = 0
         self._current_path = None
         self._snapshot = None
         self._items_by_path.clear()
         self.grid.clear()
-        self.property_name.setText("Nothing selected")
+        self.empty_label.setText("Scanning folder…")
+        self.media_stack.setCurrentWidget(self.empty_label)
+        self.property_name.setText("No media selected")
         self.properties.setRowCount(0)
         self._set_metadata_controls_enabled(False)
+        self.scan_progress.setRange(0, 0)
+        self.scan_progress.show()
         self.statusBar().showMessage(f"Scanning {folder}")
         self.scan_requested.emit(str(folder), False, self._scan_generation)
 
@@ -190,8 +262,7 @@ class MainWindow(QMainWindow):
         if generation != self._scan_generation:
             return
         placeholder = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
-        icon_extent = self.style().pixelMetric(QStyle.PixelMetric.PM_LargeIconSize)
-        thumbnail_size = QSize(icon_extent, icon_extent)
+        thumbnail_size = self.grid.iconSize()
         for media in batch:
             if not isinstance(media, MediaItem):
                 continue
@@ -201,16 +272,27 @@ class MainWindow(QMainWindow):
             self.grid.addItem(item)
             self._items_by_path[str(media.path)] = item
             self.thumbnail_requested.emit(str(media.path), thumbnail_size, generation)
+            self._media_count += 1
+
+        if self._media_count:
+            self.media_stack.setCurrentWidget(self.grid)
 
     @Slot(int, int, str)
     def _scan_completed(self, generation: int, count: int, error: str) -> None:
         if generation != self._scan_generation:
             return
+        self.scan_progress.hide()
         if error:
+            self.empty_label.setText("This folder could not be scanned.")
+            self.media_stack.setCurrentWidget(self.empty_label)
             self.statusBar().showMessage(f"Scan failed: {error}", 8000)
             return
+        if not count:
+            self.empty_label.setText("No supported media found in this folder.")
+            self.media_stack.setCurrentWidget(self.empty_label)
         noun = "item" if count == 1 else "items"
-        self.statusBar().showMessage(f"Found {count:,} media {noun}", 5000)
+        count_text = QLocale().toString(count)
+        self.statusBar().showMessage(f"Found {count_text} media {noun}", 5000)
 
     @Slot(int, str, object, str)
     def _thumbnail_ready(self, generation: int, path: str, image: object, error: str) -> None:
@@ -279,6 +361,9 @@ class MainWindow(QMainWindow):
         technical_rows = flatten_metadata(snapshot.technical)
         for key, value in technical_rows:
             self._append_property(f"Technical.{key}", value)
+
+        if not snapshot.editable and not technical_rows:
+            self._append_property("Metadata", "No embedded metadata found")
 
     def _populate_error(self, error: str) -> None:
         self.properties.setRowCount(0)
@@ -394,8 +479,23 @@ class MainWindow(QMainWindow):
 
     def _set_metadata_controls_enabled(self, enabled: bool) -> None:
         self.add_field_button.setEnabled(enabled)
-        self.remove_field_button.setEnabled(enabled)
         self.save_button.setEnabled(enabled)
+        self._update_remove_button()
+
+    @Slot(int, int, int, int)
+    def _update_remove_button(
+        self,
+        _current_row: int = -1,
+        _current_column: int = -1,
+        _previous_row: int = -1,
+        _previous_column: int = -1,
+    ) -> None:
+        selected = self.properties.currentItem()
+        editable = False
+        if self._snapshot is not None and selected is not None:
+            value_item = self.properties.item(selected.row(), 1)
+            editable = value_item is not None and value_item.data(EDITABLE_KEY_ROLE) is not None
+        self.remove_field_button.setEnabled(editable)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         for thread in (self._scan_thread, self._thumbnail_thread, self._metadata_thread):

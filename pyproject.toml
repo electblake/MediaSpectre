@@ -7,6 +7,8 @@ requires-python = ">=3.12"
 dependencies = [
     "metatoolkit>=0.1.1,<0.2",
     "pyside6>=6.8,<7",
+    "pytest>=9.1.1",
+    "ruff>=0.16.1",
 ]
 
 [project.gui-scripts]
