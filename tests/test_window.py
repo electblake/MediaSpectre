@@ -13,7 +13,8 @@ def test_main_window_starts_with_three_panels() -> None:
     window = MainWindow()
 
     assert window.splitter.count() == 3
-    assert window.grid.iconSize().width() == 190
+    assert window.styleSheet() == ""
+    assert app.styleSheet() == ""
 
     window.close()
     app.processEvents()

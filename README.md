@@ -2,10 +2,12 @@
 
 MediaSpectre is a windowed PySide6 application for browsing image and video files, viewing their thumbnails, and inspecting or editing embedded metadata.
 
+The interface uses the active platform's native Qt style. It does not install an application stylesheet, color theme, font override, or forced Qt style.
+
 ## What it includes
 
-- A source panel for choosing a folder on the computer, with optional recursive scanning.
-- A central thumbnail grid with image/video filtering.
+- A source panel for choosing a folder on the computer.
+- A central thumbnail grid.
 - A right-side properties table for the single selected media item.
 - Separate `QThread` workers for media discovery and thumbnail decoding, so items appear before their thumbnails are ready.
 - A third background worker for metadata reads and writes, keeping FFprobe and file operations away from the interface thread.
