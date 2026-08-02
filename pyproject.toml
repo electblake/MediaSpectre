@@ -1,0 +1,22 @@
+[project]
+name = "mediaspectre"
+version = "0.1.0"
+description = "A desktop media browser and metadata editor"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "metatoolkit>=0.1.1,<0.2",
+    "pyside6>=6.8,<7",
+]
+
+[project.gui-scripts]
+mediaspectre = "mediaspectre:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.1,<0.13.0"]
+build-backend = "uv_build"
